@@ -636,35 +636,32 @@ ORDER BY status_order ASC;
  * ----------------------------------------------------------------------------
  * What we're trying to analyze here:
  * - Evaluating the relationship between fulfillment timeliness (On-Time / Early vs Late) and customer review scores.
- * - Deduplicating review records using ROW_NUMBER() with NULLS LAST to select one primary review per order.
+ * - Averaging review scores per order so every eligible order has equal weight.
  * - Measuring average review score, 5-star rating share, and 1-star rating share across delivery performance buckets.
  * - Filtering strictly for delivered orders with complete timestamps and valid reviews.
  */
 
-WITH dedup_reviews AS (
-    SELECT
-        order_id,
-        review_score,
-        ROW_NUMBER() OVER (
-            PARTITION BY order_id 
-            ORDER BY review_answer_timestamp DESC NULLS LAST
-        ) AS rn
+WITH order_review_scores AS (
+    SELECT order_id, AVG(review_score) AS review_score
     FROM order_reviews
+    WHERE review_score IS NOT NULL
+    GROUP BY order_id
 ),
 order_delivery_reviews AS (
     SELECT
         o.order_id,
         r.review_score,
         CASE
-            WHEN o.order_delivered_customer_date <= o.order_estimated_delivery_date THEN 'On-Time / Early'
+            WHEN o.order_delivered_customer_date::date <= o.order_estimated_delivery_date::date THEN 'On-Time / Early'
             ELSE 'Late Delivery'
         END AS delivery_performance
     FROM orders o
-    JOIN dedup_reviews r
-        ON o.order_id = r.order_id AND r.rn = 1
+    JOIN order_review_scores r
+        ON o.order_id = r.order_id
     WHERE o.order_status = 'delivered'
       AND o.order_delivered_customer_date IS NOT NULL
       AND o.order_estimated_delivery_date IS NOT NULL
+      AND o.order_purchase_timestamp IS NOT NULL
 )
 
 SELECT
@@ -678,11 +675,11 @@ SELECT
     ROUND(
         (COUNT(CASE WHEN review_score = 5 THEN 1 END) * 100.0 / NULLIF(COUNT(order_id), 0))::numeric, 
         2
-    ) AS five_star_pct,
+    ) AS orders_with_avg_score_5_pct,
     ROUND(
         (COUNT(CASE WHEN review_score = 1 THEN 1 END) * 100.0 / NULLIF(COUNT(order_id), 0))::numeric, 
         2
-    ) AS one_star_pct
+    ) AS orders_with_avg_score_1_pct
 FROM order_delivery_reviews
 GROUP BY delivery_performance
 ORDER BY avg_review_score DESC;
